@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hoymiles-reader"
+version = "0.1.0"
+description = "Read Hoymiles DTU data and serve dtuGateway-compatible JSON"
+requires-python = ">=3.12"
+dependencies = [
+    "hoymiles-wifi==0.4.0",
+    "protobuf>=5.29.3,<6",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+py-modules = ["hoymiles-reader", "hoymiles_reader_config"]

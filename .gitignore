@@ -2,3 +2,6 @@ data/*
 .vscode/*
 */__pycache__/*
 /hoymiles-reader.ini
+/.venv/
+*.egg-info/
+/build/
