@@ -4,7 +4,6 @@ import importlib.util
 import io
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import threading
@@ -24,6 +23,22 @@ spec.loader.exec_module(hoymiles_reader)
 
 
 class HoymilesReaderServerTest(unittest.TestCase):
+    def write_config(self, path, max_power_age=90):
+        path.write_text(
+            "[dtu]\n"
+            "host = dtu.local\n"
+            "\n"
+            "[server]\n"
+            "host = 127.0.0.1\n"
+            "port = 8123\n"
+            "save_interval = 60\n"
+            "\n"
+            "[power]\n"
+            f"max_age = {max_power_age}\n",
+            encoding="utf-8",
+        )
+        return path
+
     def make_readings(self):
         readings = hoymiles_reader.HoymilesReadings()
         readings.power = 123.4
@@ -153,35 +168,116 @@ class HoymilesReaderServerTest(unittest.TestCase):
 
         self.assertEqual(output.getvalue().strip(), "3.4")
 
-    def test_cli_requires_dtu_host(self):
-        result = subprocess.run(
-            [sys.executable, str(SOURCE)],
-            capture_output=True,
-            text=True,
-            check=False,
+    def test_config_search_uses_system_home_project_order(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            system_dir = root / "etc"
+            home_dir = root / "home"
+            project_dir = root / "project"
+            paths = hoymiles_reader.config_search_paths(
+                system_dir, home_dir, project_dir)
+
+            expected = (
+                system_dir / hoymiles_reader.CONFIG_FILENAME,
+                home_dir / hoymiles_reader.CONFIG_FILENAME,
+                project_dir / hoymiles_reader.CONFIG_FILENAME,
+            )
+            self.assertEqual(paths, expected)
+
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("[dtu]\nhost = dtu.local\n", encoding="utf-8")
+
+            self.assertEqual(hoymiles_reader.find_config_file(paths), paths[0])
+            paths[0].unlink()
+            self.assertEqual(hoymiles_reader.find_config_file(paths), paths[1])
+            paths[1].unlink()
+            self.assertEqual(hoymiles_reader.find_config_file(paths), paths[2])
+
+    def test_load_config_reads_configured_values(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = self.write_config(
+                Path(temp_dir) / hoymiles_reader.CONFIG_FILENAME)
+
+            config = hoymiles_reader.load_config(config_path)
+
+        self.assertEqual(config.dtu_host, "dtu.local")
+        self.assertEqual(config.server_host, "127.0.0.1")
+        self.assertEqual(config.server_port, 8123)
+        self.assertEqual(config.save_interval, 60)
+        self.assertEqual(config.max_power_age, 90)
+
+    def test_load_config_uses_defaults_for_optional_values(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = Path(temp_dir) / hoymiles_reader.CONFIG_FILENAME
+            config_path.write_text(
+                "[dtu]\nhost = dtu.local\n",
+                encoding="utf-8",
+            )
+
+            config = hoymiles_reader.load_config(config_path)
+
+        self.assertEqual(config.server_host, "0.0.0.0")
+        self.assertEqual(config.server_port, 80)
+        self.assertEqual(config.save_interval, 3600)
+        self.assertEqual(config.max_power_age, 120)
+
+    def test_main_without_arguments_starts_server_from_config(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = self.write_config(
+                Path(temp_dir) / hoymiles_reader.CONFIG_FILENAME)
+
+            with (
+                patch.object(
+                    hoymiles_reader, "find_config_file", return_value=config_path),
+                patch.object(hoymiles_reader, "run_server") as run_server,
+            ):
+                hoymiles_reader.main([])
+
+        run_server.assert_called_once_with(
+            "127.0.0.1",
+            8123,
+            60,
+            "dtu.local",
+            max_power_age=90,
         )
 
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("--dtu-host", result.stderr)
+    def test_main_preserves_legacy_attributes_using_config(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_path = self.write_config(
+                Path(temp_dir) / hoymiles_reader.CONFIG_FILENAME)
 
-    def test_cli_rejects_negative_max_power_age(self):
-        result = subprocess.run(
-            [
-                sys.executable,
-                str(SOURCE),
-                "--dtu-host",
-                "dtu.local",
-                "--max-power-age",
-                "-1",
-                "power",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+            with (
+                patch.object(
+                    hoymiles_reader, "find_config_file", return_value=config_path),
+                patch.object(hoymiles_reader, "get_dtu_reading") as get_reading,
+            ):
+                for attr in ("power", "energy_total", "energy_daily"):
+                    hoymiles_reader.main([attr])
+                    get_reading.assert_called_with(
+                        attr,
+                        server_port=8123,
+                        dtu_host="dtu.local",
+                        max_power_age=90,
+                    )
 
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("--max-power-age must not be negative", result.stderr)
+        self.assertEqual(get_reading.call_count, 3)
+
+    def test_main_reports_missing_config(self):
+        error = io.StringIO()
+        with (
+            patch.object(
+                hoymiles_reader,
+                "find_config_file",
+                side_effect=FileNotFoundError("searched config paths"),
+            ),
+            contextlib.redirect_stderr(error),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            hoymiles_reader.main([])
+
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("searched config paths", error.getvalue())
 
     def test_cli_falls_back_to_existing_cache_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:

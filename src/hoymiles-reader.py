@@ -6,7 +6,10 @@ Created on Mon Dec  3 15:49:39 2018
 @Author: Markus Kaindl
 """
 
+import argparse
 import asyncio
+import configparser
+from dataclasses import dataclass
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -24,7 +27,7 @@ from urllib.request import urlopen
 from hoymiles_wifi.dtu import DTU
 
 DTU_MIN_READ_INTERVAL = 35  # in seconds
-DTU_MAX_POWER_AGE = 120  # in seconds
+DTU_MAX_POWER_AGE = 120.0  # in seconds
 MIN_VALID_POWER = 100  # in watts
 SERVER_API_PATH = "/api/data.json"
 SERVER_REQUEST_TIMEOUT = 0.5
@@ -34,8 +37,71 @@ LOG_LEVEL = logging.DEBUG
 DATA_DIR = Path(__file__).parent.parent/'data'
 DTU_LAST_READING_FILE = DATA_DIR/"dtu-last-reading"
 LOG_FILE = DATA_DIR/"hoymiles-reader.log"
+CONFIG_FILENAME = "hoymiles-reader.ini"
 
 logger = logging.getLogger('hoymiles-reader')
+
+
+@dataclass(frozen=True)
+class ReaderConfig:
+    dtu_host: str
+    server_host: str
+    server_port: int
+    save_interval: float
+    max_power_age: float
+
+
+def config_search_paths(system_dir=None, home_dir=None, project_dir=None):
+    if system_dir is None:
+        system_dir = Path("/etc")
+    if home_dir is None:
+        home_dir = Path.home()
+    if project_dir is None:
+        project_dir = Path(__file__).resolve().parent.parent
+
+    return (
+        Path(system_dir) / CONFIG_FILENAME,
+        Path(home_dir) / CONFIG_FILENAME,
+        Path(project_dir) / CONFIG_FILENAME,
+    )
+
+
+def find_config_file(search_paths=None):
+    if search_paths is None:
+        search_paths = config_search_paths()
+
+    for path in search_paths:
+        if path.is_file():
+            return path
+
+    searched_paths = ", ".join(str(path) for path in search_paths)
+    raise FileNotFoundError(
+        f"No {CONFIG_FILENAME} found. Searched: {searched_paths}")
+
+
+def load_config(path):
+    parser = configparser.ConfigParser()
+    with path.open(encoding="utf-8") as config_file:
+        parser.read_file(config_file)
+
+    dtu_host = parser.get("dtu", "host").strip()
+    if not dtu_host:
+        raise ValueError("[dtu] host must not be empty")
+
+    config = ReaderConfig(
+        dtu_host=dtu_host,
+        server_host=parser.get("server", "host", fallback="0.0.0.0"),
+        server_port=parser.getint("server", "port", fallback=80),
+        save_interval=parser.getfloat(
+            "server", "save_interval", fallback=3600),
+        max_power_age=parser.getfloat(
+            "power", "max_age", fallback=DTU_MAX_POWER_AGE),
+    )
+    if config.save_interval < 0:
+        raise ValueError("[server] save_interval must not be negative")
+    if config.max_power_age < 0:
+        raise ValueError("[power] max_age must not be negative")
+    return config
 
 
 class HoymilesReadings:
@@ -364,46 +430,38 @@ def get_dtu_reading(
     logger.info(f"Energy Today: {hoymiles_readings.energy_daily} kWh")
 
 
-if __name__ == "__main__":
-    import argparse
-
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "--dtu-host", required=True, help="DTU hostname or IP address.")
-    parser.add_argument(
-        "--max-power-age",
-        type=float,
-        default=DTU_MAX_POWER_AGE,
-        help="Maximum age in seconds for retaining power after a failed DTU read.",
+        "attr",
+        nargs="?",
+        choices=("power", "energy_total", "energy_daily"),
+        help="The attribute to retrieve; omit to run the HTTP server.",
     )
-    parser.add_argument(
-        "attr", nargs="?", help="The attribute to retrieve from the DTU reading.")
-    parser.add_argument(
-        "--server", action="store_true", help="Run the dtuGateway-compatible HTTP server.")
-    parser.add_argument("--host", default="0.0.0.0", help="HTTP server bind address.")
-    parser.add_argument("--port", type=int, default=80, help="HTTP port and local proxy port.")
-    parser.add_argument(
-        "--save-interval",
-        type=float,
-        default=3600,
-        help="Seconds between cache-file writes in server mode; use 0 to disable periodic writes.",
-    )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    if args.max_power_age < 0:
-        parser.error("--max-power-age must not be negative")
+    try:
+        config_path = find_config_file()
+        config = load_config(config_path)
+    except (OSError, configparser.Error, ValueError) as error:
+        parser.error(str(error))
 
-    if args.server:
-        if args.attr is not None:
-            parser.error("attr cannot be used with --server")
-        if args.save_interval < 0:
-            parser.error("--save-interval must not be negative")
+    if args.attr is None:
         run_server(
-            args.host, args.port, args.save_interval, args.dtu_host,
-            max_power_age=args.max_power_age)
+            config.server_host,
+            config.server_port,
+            config.save_interval,
+            config.dtu_host,
+            max_power_age=config.max_power_age,
+        )
     else:
-        if args.attr is None:
-            parser.error("attr is required unless --server is used")
         get_dtu_reading(
-            args.attr, server_port=args.port, dtu_host=args.dtu_host,
-            max_power_age=args.max_power_age)
+            args.attr,
+            server_port=config.server_port,
+            dtu_host=config.dtu_host,
+            max_power_age=config.max_power_age,
+        )
+
+
+if __name__ == "__main__":
+    main()
