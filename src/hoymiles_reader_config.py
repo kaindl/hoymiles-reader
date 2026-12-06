@@ -7,7 +7,7 @@ from pathlib import Path
 
 CONFIG_FILENAME = "hoymiles-reader.ini"
 DEFAULT_MAX_POWER_AGE = 120.0
-DEFAULT_LOG_LEVEL = logging.DEBUG
+DEFAULT_LOG_LEVEL = logging.WARNING
 LOG_LEVELS = {
     "DEBUG": logging.DEBUG,
     "INFO": logging.INFO,
@@ -65,7 +65,7 @@ def load_config(path):
         raise ValueError("[dtu] host must not be empty")
 
     log_level_name = parser.get(
-        "logging", "level", fallback="DEBUG").strip().upper()
+        "logging", "level", fallback="WARNING").strip().upper()
     if log_level_name not in LOG_LEVELS:
         choices = ", ".join(LOG_LEVELS)
         raise ValueError(f"[logging] level must be one of: {choices}")
