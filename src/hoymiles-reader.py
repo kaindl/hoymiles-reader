@@ -24,6 +24,8 @@ from urllib.request import urlopen
 from hoymiles_wifi.dtu import DTU
 
 DTU_MIN_READ_INTERVAL = 35  # in seconds
+DTU_MAX_POWER_AGE = 120  # in seconds
+MIN_VALID_POWER = 100  # in watts
 SERVER_API_PATH = "/api/data.json"
 SERVER_REQUEST_TIMEOUT = 0.5
 
@@ -65,17 +67,17 @@ class HoymilesReadings:
                 self.energy_total = my_dict["energy_total"]
                 self.timestamp = datetime.fromtimestamp(my_dict["timestamp"])
 
-    def update_values_from_dtu(self, dtu_host):
-        self._update_values_from_dtu(
-            dtu_host, persist=True, reset_power_on_failure=True)
-
-    def update_values_from_dtu_in_memory(self, dtu_host):
-        self._update_values_from_dtu(
-            dtu_host, persist=False, reset_power_on_failure=False)
-
-    def _update_values_from_dtu(
-        self, dtu_host, persist, reset_power_on_failure
+    def update_values_from_dtu(
+        self, dtu_host, max_power_age=DTU_MAX_POWER_AGE
     ):
+        self._update_values_from_dtu(dtu_host, max_power_age, persist=True)
+
+    def update_values_from_dtu_in_memory(
+        self, dtu_host, max_power_age=DTU_MAX_POWER_AGE
+    ):
+        self._update_values_from_dtu(dtu_host, max_power_age, persist=False)
+
+    def _update_values_from_dtu(self, dtu_host, max_power_age, persist):
         now = datetime.now()
         with self.lock:
             timedelta = (now - self.timestamp).total_seconds()
@@ -84,11 +86,16 @@ class HoymilesReadings:
                     f"Last reading was {int(timedelta)}s ago, using cached values")
                 return
 
-            if reset_power_on_failure:
-                self.power = 0.0
-
         readings = asyncio.run(get_hoymiles_readings(dtu_host))
         if not readings:
+            with self.lock:
+                reading_age = (datetime.now() - self.timestamp).total_seconds()
+                if self.power < MIN_VALID_POWER or reading_age > max_power_age:
+                    self.power = 0.0
+                logger.info(
+                    "DTU unavailable; using power value %s W", self.power)
+            if persist:
+                self.save_data_to_file()
             return
 
         with self.lock:
@@ -260,9 +267,13 @@ def value_from_server_readings(attr, readings):
     raise AttributeError(f"HoymilesReadings has no attribute: {attr}")
 
 
-def run_server(host, port, save_interval, dtu_host):
+def run_server(
+    host, port, save_interval, dtu_host, max_power_age=DTU_MAX_POWER_AGE
+):
     if save_interval < 0:
         raise ValueError("save interval must not be negative")
+    if max_power_age < 0:
+        raise ValueError("maximum power age must not be negative")
 
     setup_logger()
     readings = HoymilesReadings()
@@ -272,7 +283,8 @@ def run_server(host, port, save_interval, dtu_host):
     def refresh_loop():
         while not stop_event.is_set():
             try:
-                readings.update_values_from_dtu_in_memory(dtu_host)
+                readings.update_values_from_dtu_in_memory(
+                    dtu_host, max_power_age=max_power_age)
             except Exception:
                 logger.exception("Could not update DTU readings; serving cached values")
             stop_event.wait(DTU_MIN_READ_INTERVAL)
@@ -316,13 +328,19 @@ def run_server(host, port, save_interval, dtu_host):
             server.server_close()
 
 
-def get_dtu_reading(attr: str, server_port=80, dtu_host=None):
+def get_dtu_reading(
+    attr: str, server_port=80, dtu_host=None,
+    max_power_age=DTU_MAX_POWER_AGE
+):
     """
     Retrieves the specified attribute from the DTU reading. 
 
     Parameters:
     attr (str): The attribute name to retrieve from the DTU reading.
     """
+    if max_power_age < 0:
+        raise ValueError("maximum power age must not be negative")
+
     setup_logger()
 
     server_readings = get_server_readings(server_port)
@@ -338,7 +356,8 @@ def get_dtu_reading(attr: str, server_port=80, dtu_host=None):
     if attr == "power":
         if dtu_host is None:
             raise ValueError("dtu_host is required to retrieve a DTU reading")
-        hoymiles_readings.update_values_from_dtu(dtu_host)
+        hoymiles_readings.update_values_from_dtu(
+            dtu_host, max_power_age=max_power_age)
     print(hoymiles_readings.get_value_by_attr(attr))
     logger.info(f"Power: {hoymiles_readings.power} Watt")
     logger.info(f"Energy Total: {hoymiles_readings.energy_total} kWh")
@@ -351,6 +370,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--dtu-host", required=True, help="DTU hostname or IP address.")
+    parser.add_argument(
+        "--max-power-age",
+        type=float,
+        default=DTU_MAX_POWER_AGE,
+        help="Maximum age in seconds for retaining power after a failed DTU read.",
+    )
     parser.add_argument(
         "attr", nargs="?", help="The attribute to retrieve from the DTU reading.")
     parser.add_argument(
@@ -365,14 +390,20 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
 
+    if args.max_power_age < 0:
+        parser.error("--max-power-age must not be negative")
+
     if args.server:
         if args.attr is not None:
             parser.error("attr cannot be used with --server")
         if args.save_interval < 0:
             parser.error("--save-interval must not be negative")
-        run_server(args.host, args.port, args.save_interval, args.dtu_host)
+        run_server(
+            args.host, args.port, args.save_interval, args.dtu_host,
+            max_power_age=args.max_power_age)
     else:
         if args.attr is None:
             parser.error("attr is required unless --server is used")
         get_dtu_reading(
-            args.attr, server_port=args.port, dtu_host=args.dtu_host)
+            args.attr, server_port=args.port, dtu_host=args.dtu_host,
+            max_power_age=args.max_power_age)

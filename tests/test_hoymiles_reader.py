@@ -1,4 +1,5 @@
 import contextlib
+from datetime import datetime, timedelta
 import importlib.util
 import io
 import json
@@ -85,19 +86,47 @@ class HoymilesReaderServerTest(unittest.TestCase):
         self.assertEqual(readings.energy_total, 3)
         save.assert_not_called()
 
-    def test_server_refresh_retains_cached_values_without_dtu_response(self):
-        readings = self.make_readings()
+    def test_unavailable_dtu_applies_power_policy_in_both_modes(self):
+        cases = (
+            (99.9, 60, 120, 0),
+            (100, 119, 120, 100),
+            (150, 121, 120, 0),
+            (200, 150, 180, 200),
+        )
+        update_methods = (
+            "update_values_from_dtu",
+            "update_values_from_dtu_in_memory",
+        )
 
-        with patch.object(
-            hoymiles_reader,
-            "get_hoymiles_readings",
-            new=AsyncMock(return_value=None),
-        ):
-            readings.update_values_from_dtu_in_memory("dtu.local")
+        for update_method in update_methods:
+            for power, age, max_power_age, expected_power in cases:
+                with self.subTest(
+                    update_method=update_method,
+                    power=power,
+                    age=age,
+                    max_power_age=max_power_age,
+                ):
+                    readings = self.make_readings()
+                    readings.power = power
+                    readings.timestamp = datetime.now() - timedelta(seconds=age)
 
-        self.assertEqual(readings.power, 123.4)
-        self.assertEqual(readings.energy_daily, 3.4)
-        self.assertEqual(readings.energy_total, 56.78)
+                    with (
+                        patch.object(
+                            hoymiles_reader,
+                            "get_hoymiles_readings",
+                            new=AsyncMock(return_value=None),
+                        ) as get_readings,
+                        patch.object(readings, "save_data_to_file") as save,
+                    ):
+                        getattr(readings, update_method)(
+                            "dtu.local", max_power_age=max_power_age)
+
+                    get_readings.assert_awaited_once_with("dtu.local")
+                    self.assertEqual(readings.power, expected_power)
+                    self.assertEqual(readings.energy_daily, 3.4)
+                    self.assertEqual(readings.energy_total, 56.78)
+                    self.assertEqual(
+                        save.called, update_method == "update_values_from_dtu")
 
     def test_cli_reads_from_running_server(self):
         with (
@@ -134,6 +163,25 @@ class HoymilesReaderServerTest(unittest.TestCase):
 
         self.assertEqual(result.returncode, 2)
         self.assertIn("--dtu-host", result.stderr)
+
+    def test_cli_rejects_negative_max_power_age(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(SOURCE),
+                "--dtu-host",
+                "dtu.local",
+                "--max-power-age",
+                "-1",
+                "power",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--max-power-age must not be negative", result.stderr)
 
     def test_cli_falls_back_to_existing_cache_file(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -185,7 +233,9 @@ class HoymilesReaderServerTest(unittest.TestCase):
             def __init__(self):
                 self.save_count = 0
 
-            def update_values_from_dtu_in_memory(self, _dtu_host):
+            def update_values_from_dtu_in_memory(
+                self, _dtu_host, max_power_age
+            ):
                 pass
 
             def save_data_to_file(self):
