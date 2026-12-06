@@ -1,11 +1,20 @@
 import configparser
 from dataclasses import dataclass
+import logging
 import math
 from pathlib import Path
 
 
 CONFIG_FILENAME = "hoymiles-reader.ini"
 DEFAULT_MAX_POWER_AGE = 120.0
+DEFAULT_LOG_LEVEL = logging.DEBUG
+LOG_LEVELS = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
 
 
 @dataclass(frozen=True)
@@ -15,6 +24,7 @@ class ReaderConfig:
     server_port: int
     save_interval: float
     max_power_age: float
+    log_level: int
 
 
 def config_search_paths(system_dir=None, home_dir=None, project_dir=None):
@@ -54,6 +64,12 @@ def load_config(path):
     if not dtu_host:
         raise ValueError("[dtu] host must not be empty")
 
+    log_level_name = parser.get(
+        "logging", "level", fallback="DEBUG").strip().upper()
+    if log_level_name not in LOG_LEVELS:
+        choices = ", ".join(LOG_LEVELS)
+        raise ValueError(f"[logging] level must be one of: {choices}")
+
     config = ReaderConfig(
         dtu_host=dtu_host,
         server_host=parser.get("server", "host", fallback="0.0.0.0"),
@@ -62,6 +78,7 @@ def load_config(path):
             "server", "save_interval", fallback=3600),
         max_power_age=parser.getfloat(
             "power", "max_age", fallback=DEFAULT_MAX_POWER_AGE),
+        log_level=LOG_LEVELS[log_level_name],
     )
     if not 1 <= config.server_port <= 65535:
         raise ValueError("[server] port must be between 1 and 65535")

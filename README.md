@@ -25,6 +25,8 @@ und mindestens `[dtu] host` anpassen. Gesucht wird die erste vorhandene Datei:
 
 Ohne Argument startet der HTTP-Server; die drei Argumente lesen Einzelwerte.
 Die Server- und Fallback-Einstellungen stehen in der Beispielkonfiguration.
+Die Logstufe lässt sich unter `[logging] level` konfigurieren (`DEBUG`, `INFO`,
+`WARNING`, `ERROR` oder `CRITICAL`); standardmäßig wird `DEBUG` verwendet.
 Tests ausführen:
 
 ```sh

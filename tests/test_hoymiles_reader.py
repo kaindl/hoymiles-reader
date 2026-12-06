@@ -38,7 +38,10 @@ class HoymilesReaderServerTest(unittest.TestCase):
             "save_interval = 60\n"
             "\n"
             "[power]\n"
-            f"max_age = {max_power_age}\n",
+            f"max_age = {max_power_age}\n"
+            "\n"
+            "[logging]\n"
+            "level = WARNING\n",
             encoding="utf-8",
         )
         return path
@@ -257,6 +260,15 @@ class HoymilesReaderServerTest(unittest.TestCase):
                     self.assertTrue(logger.isEnabledFor(hoymiles_reader.logging.INFO))
                     self.assertEqual(len(file_handlers), 1)
                     self.assertEqual(len(stream_handlers), 1)
+
+                    hoymiles_reader.setup_logger(hoymiles_reader.logging.WARNING)
+
+                    self.assertEqual(logger.level, hoymiles_reader.logging.WARNING)
+                    self.assertEqual(file_handlers[0].level, hoymiles_reader.logging.WARNING)
+                    self.assertFalse(any(
+                        type(handler) is hoymiles_reader.logging.StreamHandler
+                        for handler in logger.handlers
+                    ))
         finally:
             for handler in list(logger.handlers):
                 logger.removeHandler(handler)
@@ -278,6 +290,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
         self.assertEqual(config.server_port, 8123)
         self.assertEqual(config.save_interval, 60)
         self.assertEqual(config.max_power_age, 90)
+        self.assertEqual(config.log_level, hoymiles_reader.logging.WARNING)
 
     def test_load_config_uses_defaults_for_optional_values(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -294,12 +307,14 @@ class HoymilesReaderServerTest(unittest.TestCase):
         self.assertEqual(config.server_port, 80)
         self.assertEqual(config.save_interval, 3600)
         self.assertEqual(config.max_power_age, 120)
+        self.assertEqual(config.log_level, hoymiles_reader.logging.DEBUG)
 
     def test_load_config_rejects_invalid_port_and_nonfinite_limits(self):
         invalid_settings = (
             ("port = 8123", "port = 0"),
             ("save_interval = 60", "save_interval = nan"),
             ("max_age = 90", "max_age = inf"),
+            ("level = WARNING", "level = verbose"),
         )
         for original, invalid in invalid_settings:
             with self.subTest(setting=invalid):
@@ -333,6 +348,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
             60,
             "dtu.local",
             max_power_age=90,
+            log_level=hoymiles_reader.logging.WARNING,
         )
 
     def test_main_preserves_legacy_attributes_using_config(self):
@@ -352,6 +368,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
                         server_port=8123,
                         dtu_host="dtu.local",
                         max_power_age=90,
+                        log_level=hoymiles_reader.logging.WARNING,
                     )
 
         self.assertEqual(get_reading.call_count, 3)

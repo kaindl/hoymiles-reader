@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from hoymiles_reader_config import (
+    DEFAULT_LOG_LEVEL,
     DEFAULT_MAX_POWER_AGE,
     find_config_file,
     load_config,
@@ -37,8 +38,6 @@ SERVER_API_PATH = "/api/data.json"
 SERVER_REQUEST_TIMEOUT = 0.5
 READING_ATTRIBUTES = frozenset(
     ("power", "energy_daily", "energy_total", "timestamp"))
-
-LOG_LEVEL = logging.DEBUG
 
 DATA_DIR = Path(__file__).parent.parent/'data'
 DTU_LAST_READING_FILE = DATA_DIR/"dtu-last-reading"
@@ -178,7 +177,7 @@ class HoymilesReadings:
         raise AttributeError(f"HoymilesReadings has no attribute: {attr}")
 
 
-def setup_logger():
+def setup_logger(log_level=DEFAULT_LOG_LEVEL):
     """
     Configures the global logger for the application.
 
@@ -191,7 +190,7 @@ def setup_logger():
     """
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    logger.setLevel(LOG_LEVEL)
+    logger.setLevel(log_level)
     formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
 
     log_path = LOG_FILE.resolve()
@@ -202,17 +201,23 @@ def setup_logger():
     ):
         fh = logging.handlers.RotatingFileHandler(
             LOG_FILE, maxBytes=5*1024*1024, backupCount=2)
-        fh.setLevel(LOG_LEVEL)
         fh.setFormatter(formatter)
         logger.addHandler(fh)
+    for handler in logger.handlers:
+        handler.setLevel(log_level)
 
-    if LOG_LEVEL == logging.DEBUG and not any(
+    if log_level == logging.DEBUG and not any(
         type(handler) is logging.StreamHandler for handler in logger.handlers
     ):
         ch = logging.StreamHandler()
-        ch.setLevel(LOG_LEVEL)
+        ch.setLevel(log_level)
         ch.setFormatter(formatter)
         logger.addHandler(ch)
+    elif log_level != logging.DEBUG:
+        for handler in logger.handlers:
+            if type(handler) is logging.StreamHandler:
+                logger.removeHandler(handler)
+                handler.close()
 
     logger.propagate = False
 
@@ -289,14 +294,15 @@ def value_from_server_readings(attr, readings):
 
 
 def run_server(
-    host, port, save_interval, dtu_host, max_power_age=DTU_MAX_POWER_AGE
+    host, port, save_interval, dtu_host, max_power_age=DTU_MAX_POWER_AGE,
+    log_level=DEFAULT_LOG_LEVEL,
 ):
     if not math.isfinite(save_interval) or save_interval < 0:
         raise ValueError("save interval must be finite and non-negative")
     if not math.isfinite(max_power_age) or max_power_age < 0:
         raise ValueError("maximum power age must be finite and non-negative")
 
-    setup_logger()
+    setup_logger(log_level)
     readings = HoymilesReadings()
     server = HoymilesHTTPServer((host, port), readings)
     stop_event = threading.Event()
@@ -362,7 +368,7 @@ def run_server(
 
 def get_dtu_reading(
     attr: str, server_port=80, dtu_host=None,
-    max_power_age=DTU_MAX_POWER_AGE
+    max_power_age=DTU_MAX_POWER_AGE, log_level=DEFAULT_LOG_LEVEL
 ):
     """
     Retrieves the specified attribute from the DTU reading. 
@@ -373,7 +379,7 @@ def get_dtu_reading(
     if not math.isfinite(max_power_age) or max_power_age < 0:
         raise ValueError("maximum power age must be finite and non-negative")
 
-    setup_logger()
+    setup_logger(log_level)
 
     server_readings = get_server_readings(server_port)
     if server_readings is not None:
@@ -419,6 +425,7 @@ def main(argv=None):
             config.save_interval,
             config.dtu_host,
             max_power_age=config.max_power_age,
+            log_level=config.log_level,
         )
     else:
         get_dtu_reading(
@@ -426,6 +433,7 @@ def main(argv=None):
             server_port=config.server_port,
             dtu_host=config.dtu_host,
             max_power_age=config.max_power_age,
+            log_level=config.log_level,
         )
 
 
