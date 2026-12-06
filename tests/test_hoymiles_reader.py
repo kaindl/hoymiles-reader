@@ -282,9 +282,22 @@ class HoymilesReaderServerTest(unittest.TestCase):
                         if type(handler) is hoymiles_reader.logging.StreamHandler
                     ]
                     self.assertTrue(data_dir.is_dir())
-                    self.assertTrue(logger.isEnabledFor(hoymiles_reader.logging.INFO))
+                    self.assertTrue(
+                        logger.isEnabledFor(hoymiles_reader.logging.WARNING))
                     self.assertEqual(len(file_handlers), 1)
-                    self.assertEqual(len(stream_handlers), 1)
+                    self.assertEqual(len(stream_handlers), 0)
+
+                    hoymiles_reader.setup_logger(hoymiles_reader.logging.DEBUG)
+
+                    self.assertEqual(logger.level, hoymiles_reader.logging.DEBUG)
+                    self.assertEqual(file_handlers[0].level, hoymiles_reader.logging.DEBUG)
+                    self.assertEqual(
+                        sum(
+                            type(handler) is hoymiles_reader.logging.StreamHandler
+                            for handler in logger.handlers
+                        ),
+                        1,
+                    )
 
                     hoymiles_reader.setup_logger(hoymiles_reader.logging.WARNING)
 
@@ -334,7 +347,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
         self.assertEqual(config.server_port, 80)
         self.assertEqual(config.save_interval, 3600)
         self.assertEqual(config.max_power_age, 120)
-        self.assertEqual(config.log_level, hoymiles_reader.logging.DEBUG)
+        self.assertEqual(config.log_level, hoymiles_reader.logging.WARNING)
 
     def test_load_config_rejects_invalid_port_and_nonfinite_limits(self):
         invalid_settings = (
