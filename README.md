@@ -1,5 +1,10 @@
 # Hoymiles Reader
 
+Bietet die für evcc (https://github.com/evcc-io/evcc) relevanten Infos aus einem Hoymiles-Wechselrichter mit integriertem WLAN in der Struktur von dtuGateway (https://github.com/ohAnd/dtuGateway) an, ohne dass dafür eine zusätzliche Hardware benötigt wird. hoymiles-reader ist darauf ausgelegt auf dem gleichen Rechner zu laufen, wie evcc selbst. Zur Einrichtung kann dann die bereits in evcc enthaltene Integration für das DTU Gateway genutzt werden (https://docs.evcc.io/de/meters/hoymiles-hms-series-with-integrated-wifi-via-dtu-gateway/)
+
+Zum Lesen der Werte wird die Library hoymiles-wifi (https://github.com/suaveolent/hoymiles-wifi) genutzt. Die Liste der getesteten Wechselrichter kann im dortigen Readme eingesehen werden.
+
+
 ## Einrichtung
 
 Voraussetzungen: Python ab 3.12 mit `venv` und `pip`. Im Projektverzeichnis:
