@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 from datetime import datetime, timedelta
 import importlib.util
@@ -31,6 +32,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
         path.write_text(
             "[dtu]\n"
             "host = dtu.local\n"
+            "timeout = 3.5\n"
             "\n"
             "[server]\n"
             "host = 127.0.0.1\n"
@@ -108,13 +110,35 @@ class HoymilesReaderServerTest(unittest.TestCase):
             ) as get_readings,
             patch.object(readings, "save_data_to_file") as save,
         ):
-            readings.update_values_from_dtu_in_memory("dtu.local")
+            readings.update_values_from_dtu_in_memory(
+                "dtu.local", dtu_timeout=2.5)
 
-        get_readings.assert_awaited_once_with("dtu.local")
+        get_readings.assert_awaited_once_with("dtu.local", timeout=2.5)
         self.assertEqual(readings.power, 100)
         self.assertEqual(readings.energy_daily, 2)
         self.assertEqual(readings.energy_total, 3)
         save.assert_not_called()
+
+    def test_dtu_timeout_returns_unavailable_reading(self):
+        async def never_returns():
+            await asyncio.Event().wait()
+
+        with (
+            patch.object(
+                hoymiles_reader,
+                "DTU",
+                return_value=SimpleNamespace(
+                    async_get_real_data_new=never_returns),
+            ),
+            patch.object(hoymiles_reader.logger, "warning") as warning,
+        ):
+            result = asyncio.run(
+                hoymiles_reader.get_hoymiles_readings(
+                    "dtu.local", timeout=0.01))
+
+        self.assertIsNone(result)
+        warning.assert_called_once_with(
+            "DTU request timed out after %s seconds", 0.01)
 
     def test_unavailable_dtu_applies_power_policy_in_both_modes(self):
         cases = (
@@ -151,7 +175,8 @@ class HoymilesReaderServerTest(unittest.TestCase):
                         getattr(readings, update_method)(
                             "dtu.local", max_power_age=max_power_age)
 
-                    get_readings.assert_awaited_once_with("dtu.local")
+                    get_readings.assert_awaited_once_with(
+                        "dtu.local", timeout=5.0)
                     self.assertEqual(readings.power, expected_power)
                     self.assertEqual(readings.energy_daily, 3.4)
                     self.assertEqual(readings.energy_total, 56.78)
@@ -171,7 +196,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
             readings.update_values_from_dtu_in_memory(
                 "dtu.local", max_power_age=10)
 
-        get_readings.assert_awaited_once_with("dtu.local")
+        get_readings.assert_awaited_once_with("dtu.local", timeout=5.0)
         self.assertEqual(readings.power, 0)
 
     def test_cli_reads_from_running_server(self):
@@ -286,6 +311,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
             config = hoymiles_reader_config.load_config(config_path)
 
         self.assertEqual(config.dtu_host, "dtu.local")
+        self.assertEqual(config.dtu_timeout, 3.5)
         self.assertEqual(config.server_host, "127.0.0.1")
         self.assertEqual(config.server_port, 8123)
         self.assertEqual(config.save_interval, 60)
@@ -304,6 +330,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
             config = hoymiles_reader_config.load_config(config_path)
 
         self.assertEqual(config.server_host, "0.0.0.0")
+        self.assertEqual(config.dtu_timeout, 5)
         self.assertEqual(config.server_port, 80)
         self.assertEqual(config.save_interval, 3600)
         self.assertEqual(config.max_power_age, 120)
@@ -314,6 +341,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
             ("port = 8123", "port = 0"),
             ("save_interval = 60", "save_interval = nan"),
             ("max_age = 90", "max_age = inf"),
+            ("timeout = 3.5", "timeout = 0"),
             ("level = WARNING", "level = verbose"),
         )
         for original, invalid in invalid_settings:
@@ -349,6 +377,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
             "dtu.local",
             max_power_age=90,
             log_level=hoymiles_reader.logging.WARNING,
+            dtu_timeout=3.5,
         )
 
     def test_main_preserves_legacy_attributes_using_config(self):
@@ -369,6 +398,7 @@ class HoymilesReaderServerTest(unittest.TestCase):
                         dtu_host="dtu.local",
                         max_power_age=90,
                         log_level=hoymiles_reader.logging.WARNING,
+                        dtu_timeout=3.5,
                     )
 
         self.assertEqual(get_reading.call_count, 3)
@@ -440,8 +470,11 @@ class HoymilesReaderServerTest(unittest.TestCase):
                 self.save_count = 0
                 self.update_arguments = []
 
-            def update_values_from_dtu_in_memory(self, dtu_host, max_power_age):
-                self.update_arguments.append((dtu_host, max_power_age))
+            def update_values_from_dtu_in_memory(
+                self, dtu_host, max_power_age, dtu_timeout
+            ):
+                self.update_arguments.append(
+                    (dtu_host, max_power_age, dtu_timeout))
 
             lock = threading.RLock()
             power = 0
@@ -473,7 +506,8 @@ class HoymilesReaderServerTest(unittest.TestCase):
                 "127.0.0.1", 0, save_interval=0.01, dtu_host="dtu.local")
 
         self.assertGreaterEqual(readings.save_count, 2)
-        self.assertEqual(readings.update_arguments[0], ("dtu.local", 120.0))
+        self.assertEqual(
+            readings.update_arguments[0], ("dtu.local", 120.0, 5.0))
         self.assertEqual(server_arguments["address"], ("127.0.0.1", 0))
         self.assertIs(server_arguments["readings"], readings)
 

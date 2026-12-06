@@ -6,6 +6,7 @@ from pathlib import Path
 
 
 CONFIG_FILENAME = "hoymiles-reader.ini"
+DEFAULT_DTU_TIMEOUT = 5.0
 DEFAULT_MAX_POWER_AGE = 120.0
 DEFAULT_LOG_LEVEL = logging.WARNING
 LOG_LEVELS = {
@@ -20,6 +21,7 @@ LOG_LEVELS = {
 @dataclass(frozen=True)
 class ReaderConfig:
     dtu_host: str
+    dtu_timeout: float
     server_host: str
     server_port: int
     save_interval: float
@@ -70,8 +72,11 @@ def load_config(path):
         choices = ", ".join(LOG_LEVELS)
         raise ValueError(f"[logging] level must be one of: {choices}")
 
+    dtu_timeout = parser.getfloat(
+        "dtu", "timeout", fallback=DEFAULT_DTU_TIMEOUT)
     config = ReaderConfig(
         dtu_host=dtu_host,
+        dtu_timeout=dtu_timeout,
         server_host=parser.get("server", "host", fallback="0.0.0.0"),
         server_port=parser.getint("server", "port", fallback=80),
         save_interval=parser.getfloat(
@@ -82,6 +87,8 @@ def load_config(path):
     )
     if not 1 <= config.server_port <= 65535:
         raise ValueError("[server] port must be between 1 and 65535")
+    if not math.isfinite(config.dtu_timeout) or config.dtu_timeout <= 0:
+        raise ValueError("[dtu] timeout must be finite and greater than zero")
     if not math.isfinite(config.save_interval) or config.save_interval < 0:
         raise ValueError("[server] save_interval must be finite and non-negative")
     if not math.isfinite(config.max_power_age) or config.max_power_age < 0:

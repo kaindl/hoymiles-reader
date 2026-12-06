@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from hoymiles_reader_config import (
+    DEFAULT_DTU_TIMEOUT,
     DEFAULT_LOG_LEVEL,
     DEFAULT_MAX_POWER_AGE,
     find_config_file,
@@ -71,18 +72,26 @@ class HoymilesReadings:
                 self.timestamp = datetime.fromtimestamp(my_dict["timestamp"])
 
     def update_values_from_dtu(
-        self, dtu_host, max_power_age=DTU_MAX_POWER_AGE
+        self, dtu_host, max_power_age=DTU_MAX_POWER_AGE,
+        dtu_timeout=DEFAULT_DTU_TIMEOUT
     ):
-        self._update_values_from_dtu(dtu_host, max_power_age, persist=True)
+        self._update_values_from_dtu(
+            dtu_host, max_power_age, dtu_timeout, persist=True)
 
     def update_values_from_dtu_in_memory(
-        self, dtu_host, max_power_age=DTU_MAX_POWER_AGE
+        self, dtu_host, max_power_age=DTU_MAX_POWER_AGE,
+        dtu_timeout=DEFAULT_DTU_TIMEOUT
     ):
-        self._update_values_from_dtu(dtu_host, max_power_age, persist=False)
+        self._update_values_from_dtu(
+            dtu_host, max_power_age, dtu_timeout, persist=False)
 
-    def _update_values_from_dtu(self, dtu_host, max_power_age, persist):
+    def _update_values_from_dtu(
+        self, dtu_host, max_power_age, dtu_timeout, persist
+    ):
         if not math.isfinite(max_power_age) or max_power_age < 0:
             raise ValueError("maximum power age must be finite and non-negative")
+        if not math.isfinite(dtu_timeout) or dtu_timeout <= 0:
+            raise ValueError("DTU timeout must be finite and greater than zero")
 
         now = datetime.now()
         with self.lock:
@@ -95,7 +104,8 @@ class HoymilesReadings:
                     f"Last reading was {int(reading_age)}s ago, using cached values")
                 return
 
-        readings = asyncio.run(get_hoymiles_readings(dtu_host))
+        readings = asyncio.run(
+            get_hoymiles_readings(dtu_host, timeout=dtu_timeout))
         if not readings:
             self._apply_unavailable_power_policy(max_power_age)
             if persist:
@@ -222,7 +232,7 @@ def setup_logger(log_level=DEFAULT_LOG_LEVEL):
     logger.propagate = False
 
 
-async def get_hoymiles_readings(dtu_host):
+async def get_hoymiles_readings(dtu_host, timeout=DEFAULT_DTU_TIMEOUT):
     """
     Retrieves HoymilesReadings from the DTU.
 
@@ -230,7 +240,12 @@ async def get_hoymiles_readings(dtu_host):
 
     """
     dtu = DTU(dtu_host)
-    response = await dtu.async_get_real_data_new()
+    try:
+        response = await asyncio.wait_for(
+            dtu.async_get_real_data_new(), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.warning("DTU request timed out after %s seconds", timeout)
+        return None
     if response:
         logger.info(f"DTU Response: {response}")
         return response
@@ -295,12 +310,14 @@ def value_from_server_readings(attr, readings):
 
 def run_server(
     host, port, save_interval, dtu_host, max_power_age=DTU_MAX_POWER_AGE,
-    log_level=DEFAULT_LOG_LEVEL,
+    log_level=DEFAULT_LOG_LEVEL, dtu_timeout=DEFAULT_DTU_TIMEOUT,
 ):
     if not math.isfinite(save_interval) or save_interval < 0:
         raise ValueError("save interval must be finite and non-negative")
     if not math.isfinite(max_power_age) or max_power_age < 0:
         raise ValueError("maximum power age must be finite and non-negative")
+    if not math.isfinite(dtu_timeout) or dtu_timeout <= 0:
+        raise ValueError("DTU timeout must be finite and greater than zero")
 
     setup_logger(log_level)
     readings = HoymilesReadings()
@@ -311,7 +328,10 @@ def run_server(
         while not stop_event.is_set():
             try:
                 readings.update_values_from_dtu_in_memory(
-                    dtu_host, max_power_age=max_power_age)
+                    dtu_host,
+                    max_power_age=max_power_age,
+                    dtu_timeout=dtu_timeout,
+                )
             except Exception:
                 logger.exception(
                     "Could not update DTU readings; applying cached-power policy")
@@ -368,7 +388,8 @@ def run_server(
 
 def get_dtu_reading(
     attr: str, server_port=80, dtu_host=None,
-    max_power_age=DTU_MAX_POWER_AGE, log_level=DEFAULT_LOG_LEVEL
+    max_power_age=DTU_MAX_POWER_AGE, log_level=DEFAULT_LOG_LEVEL,
+    dtu_timeout=DEFAULT_DTU_TIMEOUT
 ):
     """
     Retrieves the specified attribute from the DTU reading. 
@@ -378,6 +399,8 @@ def get_dtu_reading(
     """
     if not math.isfinite(max_power_age) or max_power_age < 0:
         raise ValueError("maximum power age must be finite and non-negative")
+    if not math.isfinite(dtu_timeout) or dtu_timeout <= 0:
+        raise ValueError("DTU timeout must be finite and greater than zero")
 
     setup_logger(log_level)
 
@@ -395,7 +418,10 @@ def get_dtu_reading(
         if dtu_host is None:
             raise ValueError("dtu_host is required to retrieve a DTU reading")
         hoymiles_readings.update_values_from_dtu(
-            dtu_host, max_power_age=max_power_age)
+            dtu_host,
+            max_power_age=max_power_age,
+            dtu_timeout=dtu_timeout,
+        )
     print(hoymiles_readings.get_value_by_attr(attr))
     logger.info(f"Power: {hoymiles_readings.power} Watt")
     logger.info(f"Energy Total: {hoymiles_readings.energy_total} kWh")
@@ -426,6 +452,7 @@ def main(argv=None):
             config.dtu_host,
             max_power_age=config.max_power_age,
             log_level=config.log_level,
+            dtu_timeout=config.dtu_timeout,
         )
     else:
         get_dtu_reading(
@@ -434,6 +461,7 @@ def main(argv=None):
             dtu_host=config.dtu_host,
             max_power_age=config.max_power_age,
             log_level=config.log_level,
+            dtu_timeout=config.dtu_timeout,
         )
 
 
