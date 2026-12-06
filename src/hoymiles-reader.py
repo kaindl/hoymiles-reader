@@ -9,103 +9,45 @@ Created on Mon Dec  3 15:49:39 2018
 import argparse
 import asyncio
 import configparser
-from dataclasses import dataclass
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import logging.handlers
+import math
 import os
 from pathlib import Path
 import signal
 import threading
-import time
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
+from hoymiles_reader_config import (
+    DEFAULT_MAX_POWER_AGE,
+    find_config_file,
+    load_config,
+)
 from hoymiles_wifi.dtu import DTU
 
 DTU_MIN_READ_INTERVAL = 35  # in seconds
-DTU_MAX_POWER_AGE = 120.0  # in seconds
+DTU_MAX_POWER_AGE = DEFAULT_MAX_POWER_AGE
 MIN_VALID_POWER = 100  # in watts
 SERVER_API_PATH = "/api/data.json"
 SERVER_REQUEST_TIMEOUT = 0.5
+READING_ATTRIBUTES = frozenset(
+    ("power", "energy_daily", "energy_total", "timestamp"))
 
 LOG_LEVEL = logging.DEBUG
 
 DATA_DIR = Path(__file__).parent.parent/'data'
 DTU_LAST_READING_FILE = DATA_DIR/"dtu-last-reading"
 LOG_FILE = DATA_DIR/"hoymiles-reader.log"
-CONFIG_FILENAME = "hoymiles-reader.ini"
-
 logger = logging.getLogger('hoymiles-reader')
 
 
-@dataclass(frozen=True)
-class ReaderConfig:
-    dtu_host: str
-    server_host: str
-    server_port: int
-    save_interval: float
-    max_power_age: float
-
-
-def config_search_paths(system_dir=None, home_dir=None, project_dir=None):
-    if system_dir is None:
-        system_dir = Path("/etc")
-    if home_dir is None:
-        home_dir = Path.home()
-    if project_dir is None:
-        project_dir = Path(__file__).resolve().parent.parent
-
-    return (
-        Path(system_dir) / CONFIG_FILENAME,
-        Path(home_dir) / CONFIG_FILENAME,
-        Path(project_dir) / CONFIG_FILENAME,
-    )
-
-
-def find_config_file(search_paths=None):
-    if search_paths is None:
-        search_paths = config_search_paths()
-
-    for path in search_paths:
-        if path.is_file():
-            return path
-
-    searched_paths = ", ".join(str(path) for path in search_paths)
-    raise FileNotFoundError(
-        f"No {CONFIG_FILENAME} found. Searched: {searched_paths}")
-
-
-def load_config(path):
-    parser = configparser.ConfigParser()
-    with path.open(encoding="utf-8") as config_file:
-        parser.read_file(config_file)
-
-    dtu_host = parser.get("dtu", "host").strip()
-    if not dtu_host:
-        raise ValueError("[dtu] host must not be empty")
-
-    config = ReaderConfig(
-        dtu_host=dtu_host,
-        server_host=parser.get("server", "host", fallback="0.0.0.0"),
-        server_port=parser.getint("server", "port", fallback=80),
-        save_interval=parser.getfloat(
-            "server", "save_interval", fallback=3600),
-        max_power_age=parser.getfloat(
-            "power", "max_age", fallback=DTU_MAX_POWER_AGE),
-    )
-    if config.save_interval < 0:
-        raise ValueError("[server] save_interval must not be negative")
-    if config.max_power_age < 0:
-        raise ValueError("[power] max_age must not be negative")
-    return config
-
-
 class HoymilesReadings:
-    def __init__(self, update_from_dtu=False, dtu_host=None):
+    def __init__(self):
         """
         Initializes an empty HoymilesReadings-object holding the relevant values for a DTU.
 
@@ -118,10 +60,6 @@ class HoymilesReadings:
         self.lock = threading.RLock()
 
         self.get_values_from_file()
-        if update_from_dtu:
-            if dtu_host is None:
-                raise ValueError("dtu_host is required to retrieve a DTU reading")
-            self.update_values_from_dtu(dtu_host)
 
     def get_values_from_file(self):
         if DTU_LAST_READING_FILE.exists():
@@ -144,22 +82,23 @@ class HoymilesReadings:
         self._update_values_from_dtu(dtu_host, max_power_age, persist=False)
 
     def _update_values_from_dtu(self, dtu_host, max_power_age, persist):
+        if not math.isfinite(max_power_age) or max_power_age < 0:
+            raise ValueError("maximum power age must be finite and non-negative")
+
         now = datetime.now()
         with self.lock:
-            timedelta = (now - self.timestamp).total_seconds()
-            if timedelta < DTU_MIN_READ_INTERVAL:
+            reading_age = (now - self.timestamp).total_seconds()
+            if (
+                reading_age < DTU_MIN_READ_INTERVAL
+                and reading_age <= max_power_age
+            ):
                 logger.info(
-                    f"Last reading was {int(timedelta)}s ago, using cached values")
+                    f"Last reading was {int(reading_age)}s ago, using cached values")
                 return
 
         readings = asyncio.run(get_hoymiles_readings(dtu_host))
         if not readings:
-            with self.lock:
-                reading_age = (datetime.now() - self.timestamp).total_seconds()
-                if self.power < MIN_VALID_POWER or reading_age > max_power_age:
-                    self.power = 0.0
-                logger.info(
-                    "DTU unavailable; using power value %s W", self.power)
+            self._apply_unavailable_power_policy(max_power_age)
             if persist:
                 self.save_data_to_file()
             return
@@ -174,6 +113,13 @@ class HoymilesReadings:
 
         if persist:
             self.save_data_to_file()
+
+    def _apply_unavailable_power_policy(self, max_power_age):
+        with self.lock:
+            reading_age = (datetime.now() - self.timestamp).total_seconds()
+            if self.power < MIN_VALID_POWER or reading_age > max_power_age:
+                self.power = 0.0
+            logger.info("DTU unavailable; using power value %s W", self.power)
 
     def save_data_to_file(self):
         with self.lock:
@@ -226,7 +172,7 @@ class HoymilesReadings:
         The value of the attribute if it exists, or raises an AttributeError if the attribute does not exist.
 
         """
-        if not attr.startswith("_") and hasattr(self, attr):
+        if attr in READING_ATTRIBUTES:
             with self.lock:
                 return getattr(self, attr)
         raise AttributeError(f"HoymilesReadings has no attribute: {attr}")
@@ -244,16 +190,25 @@ def setup_logger():
     and message, and propagation is disabled to prevent double logging.
     """
 
-    global logger
-
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    logger.setLevel(LOG_LEVEL)
     formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
 
-    fh = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=5*1024*1024, backupCount=2)
-    fh.setLevel(LOG_LEVEL)
-    fh.setFormatter(formatter)
-    logger.addHandler(fh)
+    log_path = LOG_FILE.resolve()
+    if not any(
+        isinstance(handler, logging.handlers.RotatingFileHandler)
+        and Path(handler.baseFilename) == log_path
+        for handler in logger.handlers
+    ):
+        fh = logging.handlers.RotatingFileHandler(
+            LOG_FILE, maxBytes=5*1024*1024, backupCount=2)
+        fh.setLevel(LOG_LEVEL)
+        fh.setFormatter(formatter)
+        logger.addHandler(fh)
 
-    if LOG_LEVEL == logging.DEBUG:
+    if LOG_LEVEL == logging.DEBUG and not any(
+        type(handler) is logging.StreamHandler for handler in logger.handlers
+    ):
         ch = logging.StreamHandler()
         ch.setLevel(LOG_LEVEL)
         ch.setFormatter(formatter)
@@ -336,10 +291,10 @@ def value_from_server_readings(attr, readings):
 def run_server(
     host, port, save_interval, dtu_host, max_power_age=DTU_MAX_POWER_AGE
 ):
-    if save_interval < 0:
-        raise ValueError("save interval must not be negative")
-    if max_power_age < 0:
-        raise ValueError("maximum power age must not be negative")
+    if not math.isfinite(save_interval) or save_interval < 0:
+        raise ValueError("save interval must be finite and non-negative")
+    if not math.isfinite(max_power_age) or max_power_age < 0:
+        raise ValueError("maximum power age must be finite and non-negative")
 
     setup_logger()
     readings = HoymilesReadings()
@@ -352,8 +307,19 @@ def run_server(
                 readings.update_values_from_dtu_in_memory(
                     dtu_host, max_power_age=max_power_age)
             except Exception:
-                logger.exception("Could not update DTU readings; serving cached values")
-            stop_event.wait(DTU_MIN_READ_INTERVAL)
+                logger.exception(
+                    "Could not update DTU readings; applying cached-power policy")
+                readings._apply_unavailable_power_policy(max_power_age)
+            refresh_interval = DTU_MIN_READ_INTERVAL
+            with readings.lock:
+                if readings.power >= MIN_VALID_POWER:
+                    reading_age = (
+                        datetime.now() - readings.timestamp).total_seconds()
+                    refresh_interval = min(
+                        DTU_MIN_READ_INTERVAL,
+                        max(1.0, max_power_age - reading_age),
+                    )
+            stop_event.wait(refresh_interval)
 
     def save_loop():
         while save_interval and not stop_event.wait(save_interval):
@@ -404,8 +370,8 @@ def get_dtu_reading(
     Parameters:
     attr (str): The attribute name to retrieve from the DTU reading.
     """
-    if max_power_age < 0:
-        raise ValueError("maximum power age must not be negative")
+    if not math.isfinite(max_power_age) or max_power_age < 0:
+        raise ValueError("maximum power age must be finite and non-negative")
 
     setup_logger()
 
