@@ -39,3 +39,7 @@ Tests ausführen:
 ```sh
 .venv/bin/python -m unittest discover -s tests -v
 ```
+
+## Lizenz
+
+Dieses Projekt steht unter der MIT-Lizenz. Siehe [LICENSE](./LICENSE).

@@ -7,6 +7,7 @@ name = "hoymiles-reader"
 version = "0.1.0"
 description = "Read Hoymiles DTU data and serve dtuGateway-compatible JSON"
 requires-python = ">=3.12"
+license = {file = "LICENSE"}
 dependencies = [
     "hoymiles-wifi==0.4.0",
     "protobuf>=5.29.3,<6",
