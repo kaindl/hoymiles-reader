@@ -9,8 +9,10 @@ BUILD_DIR := build/deb
 PACKAGE_ROOT := $(BUILD_DIR)/root
 WHEEL_DIR := $(PACKAGE_ROOT)/usr/share/$(PACKAGE)/wheelhouse
 OUTPUT := $(BUILD_DIR)/$(PACKAGE)_$(VERSION)_$(ARCH).deb
+SUDO ?= sudo
+INSTALL_ROOT := /opt/$(PACKAGE)
 
-.PHONY: deb clean
+.PHONY: deb clean install-systemd
 
 deb:
 	@command -v dpkg-deb >/dev/null || { echo "dpkg-deb is required" >&2; exit 1; }
@@ -22,12 +24,15 @@ deb:
 		"$(PACKAGE_ROOT)/opt/$(PACKAGE)/src" \
 		"$(PACKAGE_ROOT)/opt/$(PACKAGE)/data" \
 		"$(PACKAGE_ROOT)/usr/bin" \
+		"$(PACKAGE_ROOT)/lib/systemd/system" \
 		"$(PACKAGE_ROOT)/usr/share/doc/$(PACKAGE)"
 	$(PYTHON) -m pip wheel --wheel-dir "$(WHEEL_DIR)" .
 	chmod 0644 "$(WHEEL_DIR)"/*.whl
 	install -m 0644 src/hoymiles-reader.py \
 		src/hoymiles_reader_config.py "$(PACKAGE_ROOT)/opt/$(PACKAGE)/src/"
 	install -m 0755 debian/hoymiles-reader "$(PACKAGE_ROOT)/usr/bin/$(PACKAGE)"
+	install -m 0644 debian/hoymiles-reader.service \
+		"$(PACKAGE_ROOT)/lib/systemd/system/"
 	install -m 0644 hoymiles-reader.example.ini \
 		"$(PACKAGE_ROOT)/usr/share/doc/$(PACKAGE)/"
 	printf '%s\n' \
@@ -46,6 +51,25 @@ deb:
 	chmod 0755 "$(PACKAGE_ROOT)/DEBIAN/postinst"
 	find "$(PACKAGE_ROOT)" -type d -exec chmod 0755 {} +
 	dpkg-deb --build --root-owner-group "$(PACKAGE_ROOT)" "$(OUTPUT)"
+
+install-systemd:
+	@command -v systemctl >/dev/null || { echo "systemd is required" >&2; exit 1; }
+	$(SUDO) install -d -m 0755 "$(INSTALL_ROOT)/src" "$(INSTALL_ROOT)/data"
+	@if [ "$(CURDIR)" != "$(INSTALL_ROOT)" ]; then \
+		$(SUDO) install -m 0644 src/hoymiles-reader.py \
+			src/hoymiles_reader_config.py "$(INSTALL_ROOT)/src/"; \
+	fi
+	@if [ ! -x "$(INSTALL_ROOT)/venv/bin/python" ]; then \
+		$(SUDO) "$(PYTHON)" -m venv "$(INSTALL_ROOT)/venv"; \
+	fi
+	$(SUDO) "$(INSTALL_ROOT)/venv/bin/python" -m pip install \
+		--disable-pip-version-check --upgrade --editable "$(CURDIR)"
+	@if [ ! -e /etc/$(PACKAGE).ini ]; then \
+		$(SUDO) install -m 0644 hoymiles-reader.example.ini /etc/$(PACKAGE).ini; \
+	fi
+	$(SUDO) install -m 0644 debian/$(PACKAGE).service \
+		/lib/systemd/system/$(PACKAGE).service
+	$(SUDO) systemctl daemon-reload
 
 clean:
 	rm -rf "$(BUILD_DIR)"

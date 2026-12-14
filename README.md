@@ -57,6 +57,24 @@ sudo cp /usr/share/doc/hoymiles-reader/hoymiles-reader.example.ini \
 ```
 
 Die Beispielkonfiguration muss vor dem Start angepasst werden.
+Das installierte Paket enthält einen systemd-Service. Nach dem Anpassen der
+Konfiguration kann der Server aktiviert und gestartet werden:
+
+```sh
+sudo systemctl enable --now hoymiles-reader.service
+sudo systemctl status hoymiles-reader.service
+```
+
+To install directly from the source tree without building a Debian package:
+
+```sh
+make install-systemd
+```
+
+The target preserves an existing `/etc/hoymiles-reader.ini` and
+`/opt/hoymiles-reader/venv`. If the checkout is already at
+`/opt/hoymiles-reader`, it installs the checkout as an editable package and
+does not overwrite the source files.
 
 ## Lizenz
 

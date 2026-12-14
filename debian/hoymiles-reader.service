@@ -1,0 +1,14 @@
+[Unit]
+Description=Hoymiles DTU Reader
+Documentation=https://github.com/kaindl/hoymiles-reader
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/hoymiles-reader
+ExecStart=/opt/hoymiles-reader/venv/bin/python /opt/hoymiles-reader/src/hoymiles-reader.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
