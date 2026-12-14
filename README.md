@@ -40,6 +40,24 @@ Tests ausführen:
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
+## Debian-Paket erstellen
+
+Mit `make deb` wird ein architektur- und Python-minorversionsspezifisches
+`.deb` unter `build/deb/` erstellt. Die Python-Abhängigkeiten werden beim
+Paketbau gebündelt und bei der Installation ohne Netzwerkzugriff in einer
+privaten venv installiert. Dafür benötigt der Build-Rechner `dpkg-deb`,
+`python3`, `pip` und Netzwerkzugriff auf den Python-Paketindex. Das Zielsystem
+benötigt dieselbe Python-Minorversion wie der Build-Rechner.
+
+```sh
+make deb MAINTAINER="Name <adresse@example.org>"
+sudo dpkg -i build/deb/hoymiles-reader_*.deb
+sudo cp /usr/share/doc/hoymiles-reader/hoymiles-reader.example.ini \
+    /etc/hoymiles-reader.ini
+```
+
+Die Beispielkonfiguration muss vor dem Start angepasst werden.
+
 ## Lizenz
 
 Dieses Projekt steht unter der MIT-Lizenz. Siehe [LICENSE](./LICENSE).

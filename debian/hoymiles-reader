@@ -1,0 +1,3 @@
+#!/bin/sh
+exec /opt/hoymiles-reader/venv/bin/python \
+    /opt/hoymiles-reader/src/hoymiles-reader.py "$@"

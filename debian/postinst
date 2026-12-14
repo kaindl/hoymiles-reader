@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    python=/usr/bin/python@PYTHON_MINOR@
+    venv=/opt/hoymiles-reader/venv
+    wheelhouse=/usr/share/hoymiles-reader/wheelhouse
+
+    "$python" -m venv "$venv"
+    "$venv/bin/python" -m pip install \
+        --no-index \
+        --find-links "$wheelhouse" \
+        --upgrade \
+        hoymiles-reader
+fi
