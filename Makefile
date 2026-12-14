@@ -9,8 +9,12 @@ BUILD_DIR := build/deb
 PACKAGE_ROOT := $(BUILD_DIR)/root
 WHEEL_DIR := $(PACKAGE_ROOT)/usr/share/$(PACKAGE)/wheelhouse
 OUTPUT := $(BUILD_DIR)/$(PACKAGE)_$(VERSION)_$(ARCH).deb
-SUDO ?= sudo
 INSTALL_ROOT := /opt/$(PACKAGE)
+ifeq ($(shell id -u),0)
+SUDO :=
+else
+SUDO ?= sudo
+endif
 
 .PHONY: deb clean install-systemd
 
@@ -53,6 +57,10 @@ deb:
 	dpkg-deb --build --root-owner-group "$(PACKAGE_ROOT)" "$(OUTPUT)"
 
 install-systemd:
+	@if [ "$$(id -u)" -ne 0 ] && ! command -v "$(SUDO)" >/dev/null 2>&1; then \
+		echo "sudo is required when running as a non-root user" >&2; \
+		exit 1; \
+	fi
 	@command -v systemctl >/dev/null || { echo "systemd is required" >&2; exit 1; }
 	$(SUDO) install -d -m 0755 "$(INSTALL_ROOT)/src" "$(INSTALL_ROOT)/data"
 	@if [ "$(CURDIR)" != "$(INSTALL_ROOT)" ]; then \
